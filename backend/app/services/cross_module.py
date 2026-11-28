@@ -252,12 +252,60 @@ def crew_cert_valid_for_shift(crew_name: str) -> tuple[bool, str]:
     return True, ""
 
 
-def seal_vessel_cascade(vessel_id: str | int) -> tuple[bool, str]:
-    """船舶封存后级联检查所有进行中航次。"""
+def find_unfinished_voyage(vessel_ref: str | int) -> dict[str, Any] | None:
+    """按船舶引用读取第一条未完成航次；封存与租约终止共用这一次读取。
+
+    ``vessel_ref`` 既可以是船舶档案编号，也可以是租船合约上的「租用船舶」
+    名称，二者在航次里都落在「船舶编号」字段上。返回的是本次读取到的
+    航次快照本身，调用方应把它一并写入阻断回执，保证回执关联的正是
+    本次读取结果，而不是稍后再次读取的结果。
+    """
     for voyage_row in store.rows("voyage"):
-        if str(voyage_row.get("船舶编号", "")) == str(vessel_id):
+        if str(voyage_row.get("船舶编号", "")) == str(vessel_ref):
             if voyage_row.get("status") not in ("已完成",):
-                return False, f"船舶 {vessel_id} 存在未完成航次 {voyage_row.get('id', '')}，不能封存"
+                return voyage_row
+    return None
+
+
+def vessel_seal_block_message(vessel_id: str | int, voyage: dict[str, Any]) -> str:
+    """封存阻断的既有消息格式；封存服务与级联校验共用同一份文案。"""
+    return f"船舶 {vessel_id} 存在未完成航次 {voyage.get('id', '')}，不能封存"
+
+
+def charter_terminate_block_message(vessel_name: str, voyage: dict[str, Any]) -> str:
+    """终止合约阻断的既有消息格式；租船服务与级联校验共用同一份文案。"""
+    return f"船舶 {vessel_name} 存在未完成航次 {voyage.get('id', '')}"
+
+
+def unfinished_voyage_block(
+    vessel_ref: str | int,
+    message_builder: Callable[[str | int, dict[str, Any]], str],
+) -> tuple[dict[str, Any] | None, str]:
+    """封存/终止共用的阻断判断入口。
+
+    一次读取得到未完成航次；命中即返回本次读取到的航次对象与既有格式的
+    阻断说明，调用方据此写回执并原样返回消息。未命中返回 (None, "")。
+    """
+    voyage = find_unfinished_voyage(vessel_ref)
+    if voyage is None:
+        return None, ""
+    return voyage, message_builder(vessel_ref, voyage)
+
+
+def seal_vessel_cascade(vessel_id: str | int) -> tuple[bool, str]:
+    """船舶封存级联检查：存在未完成航次时阻断（保留原消息格式）。"""
+    voyage_row, reason = unfinished_voyage_block(vessel_id, vessel_seal_block_message)
+    if voyage_row is not None:
+        return False, reason
+    return True, ""
+
+
+def charter_terminate_cascade(vessel_name: str) -> tuple[bool, str]:
+    """租船合约终止级联检查：存在未完成航次时阻断（保留原消息格式）。"""
+    voyage_row, reason = unfinished_voyage_block(
+        vessel_name, charter_terminate_block_message)
+    if voyage_row is not None:
+        return False, reason
     return True, ""
 
 

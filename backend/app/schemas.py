@@ -29,3 +29,8 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 可选的办理上下文；旧调用只传 action 时行为与消息格式保持不变。
+    actor: str | None = None
+    recipient: str | None = None
+    successor: str | None = None
+    receipt_id: int | None = None

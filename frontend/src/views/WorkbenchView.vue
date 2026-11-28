@@ -70,6 +70,62 @@
       </tbody>
     </table>
 
+    <section v-if="showsReceipts" class="panel" data-testid="receipt-panel">
+      <h3>办理回执</h3>
+      <p class="panel-hint">封存与终止共用同一份未完成航次判断；阻断回执保留本次读取到的未完成航次，旧回执始终可按原消息格式查询。</p>
+      <table class="data-table">
+        <thead>
+          <tr><th>编号</th><th>类型</th><th>动作</th><th>回执消息</th><th>关联航次</th><th>操作</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in receipts" :key="item.id" :data-testid="`receipt-${item.id}`">
+            <td>{{ item.id }}</td>
+            <td>{{ item.kind_label }}</td>
+            <td>{{ item.action }}</td>
+            <td>{{ item.message }}</td>
+            <td>{{ item.voyage_id ?? '—' }}</td>
+            <td class="row-actions">
+              <button
+                v-if="item.kind === 'success'"
+                class="link"
+                type="button"
+                :data-testid="`receipt-${item.id}-confirm`"
+                @click="confirmHandover(item)"
+              >
+                确认调度交接
+              </button>
+            </td>
+          </tr>
+          <tr v-if="!receipts.length"><td colspan="6" class="empty-state">暂无办理回执</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section v-if="showsHandovers" class="panel" data-testid="handover-panel">
+      <h3>调度交接</h3>
+      <p class="panel-hint">交接只在封存或终止正式成功后生成；未执行前可办理改派，改派后由接班人凭改派回执完成交接。</p>
+      <table class="data-table">
+        <thead>
+          <tr><th>交接编号</th><th>来源回执</th><th>接收方</th><th>接替人</th><th>状态</th><th>操作</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in handovers" :key="item.id" :data-testid="`handover-${item.id}`">
+            <td>{{ item.id }}</td>
+            <td>{{ item.source_receipt_id }}</td>
+            <td>{{ item.recipient }}</td>
+            <td>{{ item.successor ?? '—' }}</td>
+            <td>{{ item.status }}</td>
+            <td class="row-actions">
+              <button class="link" type="button" :data-testid="`handover-${item.id}-receive`" @click="receiveHandover(item)">接收交接</button>
+              <button class="link" type="button" :data-testid="`handover-${item.id}-reassign`" @click="reassignHandover(item)">办理改派</button>
+              <button class="link" type="button" :data-testid="`handover-${item.id}-complete`" @click="completeHandover(item)">确认交接</button>
+            </td>
+          </tr>
+          <tr v-if="!handovers.length"><td colspan="6" class="empty-state">暂无调度交接</td></tr>
+        </tbody>
+      </table>
+    </section>
+
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
@@ -97,11 +153,15 @@
 import { computed, onMounted, ref } from 'vue'
 
 import {
+  confirmHandover as applyConfirmHandover,
   createEntry,
   downloadEntries,
   listEntries,
+  listHandovers,
+  listReceipts,
   moduleMeta,
   runAction as applyAction,
+  runHandoverAction,
 } from '@/api/backend-service'
 import type { EntryRow } from '@/data/types'
 
@@ -129,6 +189,74 @@ const statusSummary = computed(() =>
     count: rows.value.filter((row) => String(row.status) === status).length,
   })),
 )
+
+const showsReceipts = computed(() => ['vessel', 'charter'].includes(meta.key))
+const showsHandovers = computed(() => meta.key === 'dispatch_note')
+const receipts = ref<EntryRow[]>([])
+const handovers = ref<EntryRow[]>([])
+
+async function reloadReceipts() {
+  if (!showsReceipts.value) return
+  const payload = await listReceipts({ module: meta.key })
+  receipts.value = payload.items
+}
+
+async function reloadHandovers() {
+  if (!showsHandovers.value) return
+  const payload = await listHandovers()
+  handovers.value = payload.items
+}
+
+async function confirmHandover(receipt: EntryRow) {
+  errorMessage.value = ''
+  try {
+    const result = await applyConfirmHandover(Number(receipt.id))
+    if (!result.ok) throw new Error(result.message)
+    await reloadHandovers()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '确认调度交接失败'
+  }
+}
+
+async function receiveHandover(handover: EntryRow) {
+  errorMessage.value = ''
+  try {
+    const result = await runHandoverAction(Number(handover.id), '接收指令')
+    if (!result.ok) throw new Error(result.message)
+    await reloadHandovers()
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '接收调度交接失败'
+  }
+}
+
+async function reassignHandover(handover: EntryRow) {
+  const successor = window.prompt('改派给哪位接班人？')
+  if (!successor) return
+  errorMessage.value = ''
+  try {
+    const result = await runHandoverAction(Number(handover.id), '办理改派', { successor })
+    if (!result.ok) throw new Error(result.message)
+    await reloadHandovers()
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '办理改派失败'
+  }
+}
+
+async function completeHandover(handover: EntryRow) {
+  errorMessage.value = ''
+  try {
+    const options: Record<string, string | number> = {}
+    if (handover.reassign_receipt_id) options.receipt_id = Number(handover.reassign_receipt_id)
+    const result = await runHandoverAction(Number(handover.id), '确认执行', options)
+    if (!result.ok) throw new Error(result.message)
+    await reloadHandovers()
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '确认交接失败'
+  }
+}
 
 function resetFilters() {
   filters.value = {}
@@ -182,10 +310,15 @@ async function reload() {
     const payload = await listEntries(meta.key, filters.value)
     rows.value = payload.items
     total.value = payload.total
+    await reloadReceipts()
+    await reloadHandovers()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '业务列表读取失败'
   }
 }
 
-onMounted(reload)
+onMounted(async () => {
+  await reload()
+  await reloadHandovers()
+})
 </script>

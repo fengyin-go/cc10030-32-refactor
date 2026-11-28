@@ -29,10 +29,11 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  options: Record<string, string | number> = {},
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, ...options }),
   })
   return await response.json()
 }
@@ -57,5 +58,39 @@ export async function downloadEntries(
 export async function loadOverview(): Promise<OverviewResult> {
   const response = await request('/api/overview')
   if (!response.ok) throw new Error('运营概览读取失败')
+  return await response.json()
+}
+
+export async function listReceipts(params: Record<string, string> = {}): Promise<PageResult> {
+  const query = new URLSearchParams(params).toString()
+  const response = await request(`/api/receipts?${query}`)
+  if (!response.ok) throw new Error('办理回执读取失败')
+  return await response.json()
+}
+
+export async function listHandovers(params: Record<string, string> = {}): Promise<PageResult> {
+  const query = new URLSearchParams(params).toString()
+  const response = await request(`/api/handovers?${query}`)
+  if (!response.ok) throw new Error('调度交接读取失败')
+  return await response.json()
+}
+
+export async function runHandoverAction(
+  id: number,
+  action: string,
+  options: Record<string, string | number> = {},
+): Promise<ActionResult> {
+  const response = await request(`/api/handovers/${id}/actions`, {
+    method: 'POST',
+    body: JSON.stringify({ action, ...options }),
+  })
+  return await response.json()
+}
+
+export async function confirmHandover(receiptId: number): Promise<ActionResult> {
+  const response = await request('/api/handovers/confirm', {
+    method: 'POST',
+    body: JSON.stringify({ action: '确认交接', receipt_id: receiptId }),
+  })
   return await response.json()
 }

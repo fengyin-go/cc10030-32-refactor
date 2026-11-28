@@ -1,4 +1,9 @@
-"""统一资源接口：查询、导出、登记和动作按模块 key 分派到领域服务。"""
+"""统一资源接口：查询、导出、登记和动作按模块 key 分派到领域服务。
+
+另提供办理回执与调度交接的查询/动作接口，供调度指令页面在没有拿到
+封存返回值时仍能找到当次交接。固定路径 /receipts、/handovers 必须注册在
+/{module} 之前，否则会被动态模块路径抢先匹配。
+"""
 from __future__ import annotations
 
 import csv
@@ -9,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
-from app.services import service_for
+from app.services import dispatch_handover, receipts, service_for
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -20,6 +25,81 @@ def require_service(module: str):
         raise HTTPException(status_code=404, detail=f"未知业务模块：{module}")
     return service
 
+
+# ---- 办理回执 ----
+
+@router.get("/receipts", response_model=PageResult[dict])
+def list_receipts(
+    module: str | None = Query(default=None),
+    entry_id: int | None = Query(default=None),
+    kind: str | None = Query(default=None),
+    handover_id: int | None = Query(default=None),
+) -> PageResult[dict]:
+    items = receipts.list_receipts(
+        module=module, entry_id=entry_id, kind=kind, handover_id=handover_id)
+    return PageResult(items=items, total=len(items), page=1, size=len(items) or 20)
+
+
+@router.get("/receipts/{receipt_id}", response_model=dict)
+def get_receipt(receipt_id: int) -> dict[str, Any]:
+    receipt = receipts.get_receipt(receipt_id)
+    if receipt is None:
+        raise HTTPException(status_code=404, detail=f"办理回执 {receipt_id} 不存在")
+    return receipt
+
+
+# ---- 调度交接 ----
+
+@router.get("/handovers", response_model=PageResult[dict])
+def list_handovers(
+    module: str | None = Query(default=None),
+    entry_id: int | None = Query(default=None),
+    status: str | None = Query(default=None),
+    dispatch_note_id: int | None = Query(default=None),
+) -> PageResult[dict]:
+    items = dispatch_handover.list_handovers(
+        module=module, entry_id=entry_id, status=status,
+        dispatch_note_id=dispatch_note_id)
+    return PageResult(items=items, total=len(items), page=1, size=len(items) or 20)
+
+
+@router.get("/handovers/{handover_id}", response_model=dict)
+def get_handover(handover_id: int) -> dict[str, Any]:
+    handover = dispatch_handover.find_handover(handover_id)
+    if handover is None:
+        raise HTTPException(status_code=404, detail=f"调度交接 {handover_id} 不存在")
+    return handover
+
+
+@router.post("/handovers/confirm", response_model=ActionResult)
+def confirm_handover(payload: ActionPayload) -> ActionResult:
+    """按正式成功回执编号确认调度交接；重复确认不会重复交接。"""
+    handover, message = dispatch_handover.confirm_handover(payload.receipt_id or 0)
+    return ActionResult(
+        ok=handover is not None,
+        message=message,
+        entry=None if handover is None else dict(handover),
+    )
+
+
+@router.post("/handovers/{handover_id}/actions", response_model=ActionResult)
+def run_handover_action(handover_id: int, payload: ActionPayload) -> ActionResult:
+    handover, message = dispatch_handover.run_handover_action(
+        handover_id,
+        payload.action,
+        actor=payload.actor,
+        recipient=payload.recipient,
+        successor=payload.successor,
+        receipt_id=payload.receipt_id,
+    )
+    return ActionResult(
+        ok=handover is not None,
+        message=message,
+        entry=None if handover is None else dict(handover),
+    )
+
+
+# ---- 通用资源 ----
 
 @router.get("/{module}", response_model=PageResult[dict])
 def list_entries(
@@ -57,7 +137,7 @@ def export_entries(
     items, _ = service.list_entries(
         filters=filters, keyword=keyword, status=status, page=1, size=1_000_000)
     output = io.StringIO()
-    output.write("\ufeff")
+    output.write("﻿")
     writer = csv.writer(output, lineterminator="\n")
     writer.writerow(["id", *service.LIST_FIELDS, "status"])
     for item in items:
@@ -94,5 +174,12 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    entry, message = service.run_action(
+        entry_id,
+        payload.action.strip(),
+        actor=payload.actor,
+        recipient=payload.recipient,
+        successor=payload.successor,
+        receipt_id=payload.receipt_id,
+    )
     return ActionResult(ok=entry is not None, message=message, entry=entry)
